@@ -1,8 +1,10 @@
 # raft-kv
 
+[![ci](https://github.com/keshavgoel787/raft-kv/actions/workflows/ci.yml/badge.svg)](https://github.com/keshavgoel787/raft-kv/actions/workflows/ci.yml)
+
 A replicated key-value store built on Raft, written from scratch in Go, with a browser visualizer where you can kill nodes and partition the network and watch the cluster recover.
 
-> **Status:** milestone 1 (leader election) in progress. The test harness is done and the election logic is not yet written, so `make test` fails for now.
+> **Status:** milestone 1 (leader election) done. Next: log replication.
 
 <!-- GIF of the visualizer goes here -->
 <!-- Live demo: link goes here -->
@@ -32,7 +34,7 @@ make run    # start a local 3-node cluster and print who is leader
 
 ## Roadmap
 
-- [ ] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss`.
+- [x] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss` (20 runs under `-race`).
 - [ ] **2. Log replication**: AppendEntries consistency check, commit index, follower catch-up.
 - [ ] **3. Key-value API**: Get/Put/Delete over HTTP, linearizable reads through the leader.
 - [ ] **4. Visualizer**: live node roles, terms and logs; kill, partition and lossy-network controls.

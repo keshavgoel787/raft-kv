@@ -82,14 +82,14 @@ func randomElectionTimeout() time.Duration {
 }
 
 // run is the main loop. Followers and candidates start an election when no
-// heartbeat arrives within a randomized timeout.
-//
-// TODO(step 3): leaders send heartbeats every HeartbeatInterval.
+// heartbeat arrives within a randomized timeout; leaders send heartbeats
+// every HeartbeatInterval.
 func (n *Node) run() {
 	defer n.wg.Done()
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	timeout := randomElectionTimeout()
+	var lastBroadcast time.Time
 
 	for {
 		select {
@@ -99,14 +99,46 @@ func (n *Node) run() {
 		}
 
 		n.mu.Lock()
-		expired := n.role != Leader && time.Since(n.lastHeartbeat) >= timeout
+		isLeader := n.role == Leader
+		expired := !isLeader && time.Since(n.lastHeartbeat) >= timeout
 		n.mu.Unlock()
 
-		if expired {
+		switch {
+		case isLeader && time.Since(lastBroadcast) >= HeartbeatInterval:
+			lastBroadcast = time.Now()
+			n.broadcastHeartbeats()
+		case expired:
 			// A fresh random timeout each round makes repeated split votes unlikely.
 			timeout = randomElectionTimeout()
 			n.startElection()
 		}
+	}
+}
+
+// broadcastHeartbeats sends an empty AppendEntries to every peer. This tells
+// followers the leader is alive, and tells the leader if it has been deposed.
+func (n *Node) broadcastHeartbeats() {
+	n.mu.Lock()
+	if n.role != Leader {
+		n.mu.Unlock()
+		return
+	}
+	args := AppendEntriesArgs{Term: n.currentTerm, LeaderID: n.id}
+	n.mu.Unlock()
+
+	for _, peer := range n.peers {
+		go func(peer int) {
+			reply, ok := n.transport.AppendEntries(n.id, peer, args)
+			if !ok {
+				return
+			}
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			// Someone is in a newer term: a newer leader may exist. Step down.
+			if reply.Term > n.currentTerm {
+				n.becomeFollower(reply.Term)
+			}
+		}(peer)
 	}
 }
 
@@ -153,7 +185,9 @@ func (n *Node) startElection() {
 			votes++ // safe: guarded by n.mu
 			if votes >= majority {
 				n.role = Leader
-				// TODO(step 3): send heartbeats right away to stop other elections.
+				// Announce the win right away so no one else starts an election.
+				// (A goroutine, because broadcastHeartbeats takes n.mu.)
+				go n.broadcastHeartbeats()
 			}
 		}(peer)
 	}

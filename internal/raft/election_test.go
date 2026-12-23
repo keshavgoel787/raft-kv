@@ -71,6 +71,18 @@ func (c *cluster) checkOneLeader(connected map[int]bool) int {
 	return -1
 }
 
+// checkTermsAgree fails unless every node is in the same term, and returns it.
+func (c *cluster) checkTermsAgree() int {
+	c.t.Helper()
+	term, _ := c.nodes[0].State()
+	for _, node := range c.nodes[1:] {
+		if t, _ := node.State(); t != term {
+			c.t.Fatalf("nodes disagree on term: node 0 has %d, node %d has %d", term, node.ID(), t)
+		}
+	}
+	return term
+}
+
 func (c *cluster) checkNoLeader(connected map[int]bool) {
 	c.t.Helper()
 	for _, node := range c.nodes {
@@ -96,7 +108,9 @@ func TestInitialElection(t *testing.T) {
 	c.checkOneLeader(nil)
 
 	// The term should be stable once a leader exists and nothing fails.
-	term1, _ := c.nodes[0].State()
+	// Wait for the first heartbeats so every node has adopted the leader's term.
+	time.Sleep(2 * HeartbeatInterval)
+	term1 := c.checkTermsAgree()
 	time.Sleep(2 * ElectionTimeoutMax)
 	term2, _ := c.nodes[0].State()
 	if term1 != term2 {
