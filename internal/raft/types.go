@@ -29,6 +29,13 @@ type LogEntry struct {
 	Command []byte
 }
 
+// ApplyMsg tells the application that the entry at Index is committed and
+// should be applied to its state machine. Every node sends these in index order.
+type ApplyMsg struct {
+	Index   int
+	Command []byte
+}
+
 // RequestVoteArgs is sent by candidates to gather votes (§5.2).
 type RequestVoteArgs struct {
 	Term         int

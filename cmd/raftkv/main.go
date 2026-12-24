@@ -24,7 +24,7 @@ func main() {
 				peers = append(peers, j)
 			}
 		}
-		nodes[i] = raft.NewNode(i, peers, net)
+		nodes[i] = raft.NewNode(i, peers, net, nil)
 		net.Register(nodes[i])
 		nodes[i].Start()
 	}

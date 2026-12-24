@@ -33,6 +33,13 @@ func (net *Network) Register(n *Node) {
 func (net *Network) Connect(id int)    { net.setConnected(id, true) }
 func (net *Network) Disconnect(id int) { net.setConnected(id, false) }
 
+// IsConnected reports whether node id is currently connected.
+func (net *Network) IsConnected(id int) bool {
+	net.mu.Lock()
+	defer net.mu.Unlock()
+	return net.connected[id]
+}
+
 func (net *Network) setConnected(id int, v bool) {
 	net.mu.Lock()
 	defer net.mu.Unlock()

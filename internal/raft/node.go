@@ -2,6 +2,7 @@ package raft
 
 import (
 	"math/rand"
+	"slices"
 	"sync"
 	"time"
 )
@@ -29,21 +30,45 @@ type Node struct {
 	// Volatile state.
 	role          Role
 	lastHeartbeat time.Time
+	commitIndex   int // highest log index known to be committed
+	lastApplied   int // highest log index sent on applyCh
+
+	// Leader-only state, reset on every election win (§5.3).
+	nextIndex  map[int]int // per peer: index of the next entry to send
+	matchIndex map[int]int // per peer: highest index known to be replicated there
+
+	applyCh chan<- ApplyMsg // committed entries go here; may be nil
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
 }
 
 // NewNode creates a stopped node. Call Start to begin participating.
-func NewNode(id int, peers []int, t Transport) *Node {
+// Committed entries are sent on applyCh, in order; pass nil to discard them.
+func NewNode(id int, peers []int, t Transport, applyCh chan<- ApplyMsg) *Node {
 	return &Node{
 		id:        id,
 		peers:     peers,
 		transport: t,
 		votedFor:  -1,
 		role:      Follower,
+		applyCh:   applyCh,
 		stopCh:    make(chan struct{}),
 	}
+}
+
+// Submit asks the node to replicate cmd. If this node is not the leader it
+// returns isLeader=false and the caller should try another node. Otherwise it
+// returns the index and term the entry will have if it commits. Submit does
+// not wait: watch applyCh for that index to learn when it commits.
+func (n *Node) Submit(cmd []byte) (index, term int, isLeader bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.role != Leader {
+		return -1, n.currentTerm, false
+	}
+	n.log = append(n.log, LogEntry{Term: n.currentTerm, Command: cmd})
+	return len(n.log), n.currentTerm, true
 }
 
 // ID returns the node's id.
@@ -62,8 +87,45 @@ func (n *Node) Start() {
 	n.lastHeartbeat = time.Now()
 	n.mu.Unlock()
 
-	n.wg.Add(1)
+	n.wg.Add(2)
 	go n.run()
+	go n.applyLoop()
+}
+
+// applyLoop sends committed entries to applyCh, in index order.
+func (n *Node) applyLoop() {
+	defer n.wg.Done()
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-n.stopCh:
+			return
+		case <-ticker.C:
+		}
+
+		// Grab the newly committed entries under the lock...
+		n.mu.Lock()
+		var msgs []ApplyMsg
+		for n.lastApplied < n.commitIndex {
+			n.lastApplied++
+			msgs = append(msgs, ApplyMsg{Index: n.lastApplied, Command: n.log[n.lastApplied-1].Command})
+		}
+		n.mu.Unlock()
+
+		// ...then send them without it, so a slow reader can't stall the node.
+		for _, msg := range msgs {
+			if n.applyCh == nil {
+				continue
+			}
+			select {
+			case n.applyCh <- msg:
+			case <-n.stopCh:
+				return
+			}
+		}
+	}
 }
 
 // Stop halts the node and waits for its goroutines to exit.
@@ -106,7 +168,7 @@ func (n *Node) run() {
 		switch {
 		case isLeader && time.Since(lastBroadcast) >= HeartbeatInterval:
 			lastBroadcast = time.Now()
-			n.broadcastHeartbeats()
+			n.broadcastAppendEntries()
 		case expired:
 			// A fresh random timeout each round makes repeated split votes unlikely.
 			timeout = randomElectionTimeout()
@@ -115,30 +177,103 @@ func (n *Node) run() {
 	}
 }
 
-// broadcastHeartbeats sends an empty AppendEntries to every peer. This tells
-// followers the leader is alive, and tells the leader if it has been deposed.
-func (n *Node) broadcastHeartbeats() {
+// becomeLeader takes over after winning an election. The leader starts out
+// optimistic: it assumes every follower's log matches its own, and backs up
+// on rejection (§5.3). Caller holds n.mu.
+func (n *Node) becomeLeader() {
+	n.role = Leader
+	n.nextIndex = map[int]int{}
+	n.matchIndex = map[int]int{}
+	for _, peer := range n.peers {
+		n.nextIndex[peer] = len(n.log) + 1
+		n.matchIndex[peer] = 0
+	}
+}
+
+// broadcastAppendEntries sends each peer the entries it is missing (an empty
+// list is a heartbeat). This replicates the log, tells followers the leader
+// is alive, and tells the leader if it has been deposed.
+func (n *Node) broadcastAppendEntries() {
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.role != Leader {
-		n.mu.Unlock()
 		return
 	}
-	args := AppendEntriesArgs{Term: n.currentTerm, LeaderID: n.id}
-	n.mu.Unlock()
-
 	for _, peer := range n.peers {
-		go func(peer int) {
-			reply, ok := n.transport.AppendEntries(n.id, peer, args)
-			if !ok {
-				return
+		next := n.nextIndex[peer]
+		prevIndex := next - 1
+		prevTerm := 0
+		if prevIndex > 0 {
+			prevTerm = n.log[prevIndex-1].Term
+		}
+		args := AppendEntriesArgs{
+			Term:         n.currentTerm,
+			LeaderID:     n.id,
+			PrevLogIndex: prevIndex,
+			PrevLogTerm:  prevTerm,
+			// Copy: if we later step down and our log is overwritten, this
+			// in-flight RPC must not see the change.
+			Entries:      slices.Clone(n.log[prevIndex:]),
+			LeaderCommit: n.commitIndex,
+		}
+		go n.sendAppendEntries(peer, args)
+	}
+}
+
+// sendAppendEntries sends one AppendEntries and handles the reply.
+func (n *Node) sendAppendEntries(peer int, args AppendEntriesArgs) {
+	reply, ok := n.transport.AppendEntries(n.id, peer, args)
+	if !ok {
+		return // lost: the next heartbeat retries
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	// Someone is in a newer term: a newer leader may exist. Step down.
+	if reply.Term > n.currentTerm {
+		n.becomeFollower(reply.Term)
+		return
+	}
+	// Ignore replies to RPCs from a term in which we were leader but no longer are.
+	if n.role != Leader || n.currentTerm != args.Term {
+		return
+	}
+
+	if reply.Success {
+		// The follower now matches us up to the last entry we sent. Use max:
+		// replies can arrive out of order, and progress never goes backwards.
+		match := args.PrevLogIndex + len(args.Entries)
+		n.matchIndex[peer] = max(n.matchIndex[peer], match)
+		n.nextIndex[peer] = n.matchIndex[peer] + 1
+		n.advanceCommitIndex()
+		return
+	}
+	// Rejected: the follower's log doesn't match at PrevLogIndex. Back up one
+	// entry and try again on the next round. Computed from args, not from the
+	// current nextIndex, so duplicate rejections don't back up twice.
+	n.nextIndex[peer] = max(1, min(n.nextIndex[peer], args.PrevLogIndex))
+}
+
+// advanceCommitIndex commits the highest index stored on a majority (§5.3),
+// but only if that entry is from the current term (§5.4.2, Figure 8): an old
+// entry on a majority can still be overwritten by a future leader. Committing
+// a current-term entry commits everything before it too. Caller holds n.mu.
+func (n *Node) advanceCommitIndex() {
+	majority := (len(n.peers)+1)/2 + 1
+	for index := len(n.log); index > n.commitIndex; index-- {
+		if n.log[index-1].Term != n.currentTerm {
+			break // older terms below: can't commit them directly
+		}
+		count := 1 // the leader has it
+		for _, peer := range n.peers {
+			if n.matchIndex[peer] >= index {
+				count++
 			}
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			// Someone is in a newer term: a newer leader may exist. Step down.
-			if reply.Term > n.currentTerm {
-				n.becomeFollower(reply.Term)
-			}
-		}(peer)
+		}
+		if count >= majority {
+			n.commitIndex = index
+			return
+		}
 	}
 }
 
@@ -184,10 +319,10 @@ func (n *Node) startElection() {
 			}
 			votes++ // safe: guarded by n.mu
 			if votes >= majority {
-				n.role = Leader
+				n.becomeLeader()
 				// Announce the win right away so no one else starts an election.
-				// (A goroutine, because broadcastHeartbeats takes n.mu.)
-				go n.broadcastHeartbeats()
+				// (A goroutine, because broadcastAppendEntries takes n.mu.)
+				go n.broadcastAppendEntries()
 			}
 		}(peer)
 	}
@@ -242,8 +377,8 @@ func (n *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	return RequestVoteReply{Term: n.currentTerm, VoteGranted: false}
 }
 
-// HandleAppendEntries is the AppendEntries RPC handler (§5.3). For now it only
-// handles heartbeats; log matching comes in milestone 2.
+// HandleAppendEntries is the AppendEntries RPC handler (§5.3): heartbeats,
+// log replication and commit propagation.
 func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -261,5 +396,37 @@ func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	}
 	n.role = Follower
 	n.lastHeartbeat = time.Now()
+
+	// 1. Consistency check: we must have the entry the leader's new entries
+	// follow, with the same term. If not, the leader will retry further back.
+	if args.PrevLogIndex > len(n.log) {
+		return AppendEntriesReply{Term: n.currentTerm, Success: false}
+	}
+	if args.PrevLogIndex > 0 && n.log[args.PrevLogIndex-1].Term != args.PrevLogTerm {
+		return AppendEntriesReply{Term: n.currentTerm, Success: false}
+	}
+
+	// 2. Append, deleting our entries only where they actually conflict. If
+	// every entry already matches, keep everything: this RPC may be an old,
+	// delayed one, and truncating would throw away newer entries we already have.
+	for i, entry := range args.Entries {
+		index := args.PrevLogIndex + 1 + i
+		if index <= len(n.log) {
+			if n.log[index-1].Term == entry.Term {
+				continue // already have it
+			}
+			n.log = n.log[:index-1] // conflict: drop it and everything after
+		}
+		n.log = append(n.log, args.Entries[i:]...)
+		break
+	}
+
+	// 3. Learn what the leader has committed, but never beyond the last entry
+	// this RPC proved we share with the leader, and never backwards (a delayed
+	// RPC can carry a small PrevLogIndex after we've committed further).
+	lastNew := args.PrevLogIndex + len(args.Entries)
+	if c := min(args.LeaderCommit, lastNew); c > n.commitIndex {
+		n.commitIndex = c
+	}
 	return AppendEntriesReply{Term: n.currentTerm, Success: true}
 }

@@ -1,6 +1,8 @@
 package raft
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -10,12 +12,17 @@ type cluster struct {
 	t     *testing.T
 	net   *Network
 	nodes []*Node
+
+	mu      sync.Mutex
+	applied []map[int]string // per node: index -> command it applied
+	failure string           // first safety violation seen by a collector
+	done    chan struct{}
 }
 
 func newCluster(t *testing.T, n int) *cluster {
 	t.Helper()
 	net := NewNetwork()
-	c := &cluster{t: t, net: net}
+	c := &cluster{t: t, net: net, done: make(chan struct{})}
 	for i := 0; i < n; i++ {
 		var peers []int
 		for j := 0; j < n; j++ {
@@ -23,7 +30,11 @@ func newCluster(t *testing.T, n int) *cluster {
 				peers = append(peers, j)
 			}
 		}
-		node := NewNode(i, peers, net)
+		applyCh := make(chan ApplyMsg)
+		c.applied = append(c.applied, map[int]string{})
+		go c.collect(i, applyCh)
+
+		node := NewNode(i, peers, net, applyCh)
 		net.Register(node)
 		c.nodes = append(c.nodes, node)
 	}
@@ -34,8 +45,82 @@ func newCluster(t *testing.T, n int) *cluster {
 		for _, node := range c.nodes {
 			node.Stop()
 		}
+		close(c.done)
 	})
 	return c
+}
+
+// collect records what node id applies and checks the two safety rules:
+// entries arrive in index order, and no two nodes apply different commands
+// at the same index.
+func (c *cluster) collect(id int, applyCh <-chan ApplyMsg) {
+	for {
+		select {
+		case <-c.done:
+			return
+		case msg := <-applyCh:
+			c.mu.Lock()
+			if msg.Index != len(c.applied[id])+1 && c.failure == "" {
+				c.failure = fmt.Sprintf("node %d applied index %d, expected %d", id, msg.Index, len(c.applied[id])+1)
+			}
+			for other, log := range c.applied {
+				if cmd, ok := log[msg.Index]; ok && cmd != string(msg.Command) && c.failure == "" {
+					c.failure = fmt.Sprintf("index %d: node %d applied %q but node %d applied %q",
+						msg.Index, id, msg.Command, other, cmd)
+				}
+			}
+			c.applied[id][msg.Index] = string(msg.Command)
+			c.mu.Unlock()
+		}
+	}
+}
+
+// nCommitted returns how many nodes have applied index, and the command there.
+func (c *cluster) nCommitted(index int) (count int, cmd string) {
+	c.t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failure != "" {
+		c.t.Fatal(c.failure)
+	}
+	for _, log := range c.applied {
+		if v, ok := log[index]; ok {
+			count++
+			cmd = v
+		}
+	}
+	return count, cmd
+}
+
+// one submits cmd to whichever node is leader and waits until at least
+// expected nodes have applied it. It retries if leadership changes, and
+// returns the index the command ended up at.
+func (c *cluster) one(cmd string, expected int) int {
+	c.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, node := range c.nodes {
+			if !c.net.IsConnected(node.ID()) {
+				continue // an isolated old leader can't commit anything
+			}
+			index, _, isLeader := node.Submit([]byte(cmd))
+			if !isLeader {
+				continue
+			}
+			// Give this leader 2s to commit it before trying again.
+			wait := time.Now().Add(2 * time.Second)
+			for time.Now().Before(wait) {
+				if n, got := c.nCommitted(index); n >= expected && got == cmd {
+					return index
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	c.t.Fatalf("command %q was not committed on %d nodes within 10s", cmd, expected)
+	return -1
 }
 
 // checkOneLeader waits until exactly one connected node is leader in the

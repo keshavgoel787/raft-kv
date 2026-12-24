@@ -4,7 +4,7 @@
 
 A replicated key-value store built on Raft, written from scratch in Go, with a browser visualizer where you can kill nodes and partition the network and watch the cluster recover.
 
-> **Status:** milestone 1 (leader election) done. Next: log replication.
+> **Status:** leader election and log replication done. Next: the key-value API.
 
 <!-- GIF of the visualizer goes here -->
 <!-- Live demo: link goes here -->
@@ -35,7 +35,7 @@ make run    # start a local 3-node cluster and print who is leader
 ## Roadmap
 
 - [x] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss` (20 runs under `-race`).
-- [ ] **2. Log replication**: AppendEntries consistency check, commit index, follower catch-up.
+- [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
 - [ ] **3. Key-value API**: Get/Put/Delete over HTTP, linearizable reads through the leader.
 - [ ] **4. Visualizer**: live node roles, terms and logs; kill, partition and lossy-network controls.
 - [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time.
