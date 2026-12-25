@@ -29,6 +29,7 @@ type Node struct {
 
 	// Volatile state.
 	role          Role
+	leaderID      int // who we believe leads currentTerm; -1 if unknown
 	lastHeartbeat time.Time
 	commitIndex   int // highest log index known to be committed
 	lastApplied   int // highest log index sent on applyCh
@@ -51,6 +52,7 @@ func NewNode(id int, peers []int, t Transport, applyCh chan<- ApplyMsg) *Node {
 		peers:     peers,
 		transport: t,
 		votedFor:  -1,
+		leaderID:  -1,
 		role:      Follower,
 		applyCh:   applyCh,
 		stopCh:    make(chan struct{}),
@@ -79,6 +81,30 @@ func (n *Node) State() (term int, isLeader bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.currentTerm, n.role == Leader
+}
+
+// Status is a snapshot of a node's state, for the HTTP API and the visualizer.
+type Status struct {
+	ID          int    `json:"id"`
+	Term        int    `json:"term"`
+	Role        string `json:"role"`
+	LeaderID    int    `json:"leader"` // -1 if unknown
+	LogLength   int    `json:"logLength"`
+	CommitIndex int    `json:"commitIndex"`
+}
+
+// Status returns a snapshot of the node's state.
+func (n *Node) Status() Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return Status{
+		ID:          n.id,
+		Term:        n.currentTerm,
+		Role:        n.role.String(),
+		LeaderID:    n.leaderID,
+		LogLength:   len(n.log),
+		CommitIndex: n.commitIndex,
+	}
 }
 
 // Start launches the node's background loops.
@@ -182,6 +208,7 @@ func (n *Node) run() {
 // on rejection (§5.3). Caller holds n.mu.
 func (n *Node) becomeLeader() {
 	n.role = Leader
+	n.leaderID = n.id
 	n.nextIndex = map[int]int{}
 	n.matchIndex = map[int]int{}
 	for _, peer := range n.peers {
@@ -284,6 +311,7 @@ func (n *Node) startElection() {
 	n.currentTerm++
 	n.role = Candidate
 	n.votedFor = n.id // vote for ourselves
+	n.leaderID = -1   // the old leader is presumed dead
 	n.lastHeartbeat = time.Now()
 	term := n.currentTerm
 	lastIndex, lastTerm := n.lastLogInfo()
@@ -334,6 +362,7 @@ func (n *Node) becomeFollower(term int) {
 	n.currentTerm = term
 	n.votedFor = -1
 	n.role = Follower
+	n.leaderID = -1 // a new term: we don't know its leader yet
 }
 
 // lastLogInfo returns the index and term of our last log entry. Indexes are
@@ -395,6 +424,7 @@ func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		n.becomeFollower(args.Term)
 	}
 	n.role = Follower
+	n.leaderID = args.LeaderID
 	n.lastHeartbeat = time.Now()
 
 	// 1. Consistency check: we must have the entry the leader's new entries
