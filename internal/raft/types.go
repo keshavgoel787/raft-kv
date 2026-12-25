@@ -31,6 +31,8 @@ type LogEntry struct {
 
 // ApplyMsg tells the application that the entry at Index is committed and
 // should be applied to its state machine. Every node sends these in index order.
+// Command is empty for the no-op entries leaders append on election; the
+// application should skip those (but note that its own entry was not at Index).
 type ApplyMsg struct {
 	Index   int
 	Command []byte

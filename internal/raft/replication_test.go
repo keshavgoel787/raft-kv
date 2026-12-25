@@ -10,13 +10,51 @@ func TestBasicAgree(t *testing.T) {
 	c := newCluster(t, 3)
 	c.checkOneLeader(nil)
 
-	for want := 1; want <= 3; want++ {
-		if n, _ := c.nCommitted(want); n > 0 {
-			t.Fatalf("index %d committed before it was submitted", want)
+	// The leader's election no-op takes index 1 (or more, after re-elections),
+	// so only require consecutive commands to land at consecutive indexes.
+	prev := c.one("cmd1", 3)
+	for _, cmd := range []string{"cmd2", "cmd3"} {
+		if n, _ := c.nCommitted(prev + 1); n > 0 {
+			t.Fatalf("index %d committed before it was submitted", prev+1)
 		}
-		if got := c.one("cmd", 3); got != want {
-			t.Fatalf("command landed at index %d, want %d", got, want)
+		if got := c.one(cmd, 3); got != prev+1 {
+			t.Fatalf("%s landed at index %d, want %d", cmd, got, prev+1)
 		}
+		prev++
+	}
+}
+
+// A new leader commits entries left over from earlier terms on its own,
+// without waiting for a client to write (§8: the election no-op). Without the
+// no-op, the Figure 8 rule leaves them stuck.
+func TestLeaderCommitsPreviousTermEntries(t *testing.T) {
+	c := newCluster(t, 3)
+	index := c.one("a", 3)
+
+	// Force several leader changes with no client writes in between.
+	for range 3 {
+		leader := c.checkOneLeader(nil)
+		c.net.Disconnect(leader)
+		up := allConnected(3)
+		up[leader] = false
+		c.checkOneLeader(up)
+		c.net.Connect(leader)
+	}
+
+	// Every node must still apply index, and the newest leader's no-op after it.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n, cmd := c.nCommitted(index + 1)
+		if n == 3 {
+			if cmd != "" {
+				t.Fatalf("index %d is %q, want the leader's no-op", index+1, cmd)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("index %d applied on %d nodes, want 3: a new leader isn't committing", index+1, n)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -68,24 +106,27 @@ func TestNoCommitWithoutMajority(t *testing.T) {
 // with the same log (§5.3, Figure 7).
 func TestRejoinWithConflictingLog(t *testing.T) {
 	c := newCluster(t, 3)
-	c.one("a", 3)
+	aIndex := c.one("a", 3)
 
 	oldLeader := c.checkOneLeader(nil)
 	c.net.Disconnect(oldLeader)
+	var lastX int
 	for _, cmd := range []string{"x1", "x2", "x3"} {
-		c.nodes[oldLeader].Submit([]byte(cmd)) // stuck: no majority
+		lastX, _, _ = c.nodes[oldLeader].Submit([]byte(cmd)) // stuck: no majority
 	}
 
-	// The other two elect a new leader and commit "b" at index 2, the same
-	// index where the old leader has "x1".
-	if got := c.one("b", 2); got != 2 {
-		t.Fatalf("b landed at index %d, want 2", got)
+	// The other two elect a new leader (which appends its no-op) and commit
+	// "b". It must land on an index where the old leader has an x entry, or
+	// this test isn't exercising a conflict.
+	bIndex := c.one("b", 2)
+	if bIndex <= aIndex || bIndex > lastX {
+		t.Fatalf("b landed at index %d, want it to overlap the x entries at %d..%d", bIndex, aIndex+1, lastX)
 	}
 
 	// The old leader returns. Its x entries conflict and must be replaced.
 	c.net.Connect(oldLeader)
 	c.one("c", 3)
-	if n, cmd := c.nCommitted(2); n != 3 || cmd != "b" {
-		t.Fatalf("index 2: %d nodes applied %q, want 3 nodes with \"b\"", n, cmd)
+	if n, cmd := c.nCommitted(bIndex); n != 3 || cmd != "b" {
+		t.Fatalf("index %d: %d nodes applied %q, want 3 nodes with \"b\"", bIndex, n, cmd)
 	}
 }

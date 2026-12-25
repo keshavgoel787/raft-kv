@@ -63,13 +63,20 @@ func NewNode(id int, peers []int, t Transport, applyCh chan<- ApplyMsg) *Node {
 // returns isLeader=false and the caller should try another node. Otherwise it
 // returns the index and term the entry will have if it commits. Submit does
 // not wait: watch applyCh for that index to learn when it commits.
+//
+// cmd must be non-empty: empty commands are reserved for the no-op entries
+// leaders append on election.
 func (n *Node) Submit(cmd []byte) (index, term int, isLeader bool) {
+	if len(cmd) == 0 {
+		panic("raft: Submit with an empty command")
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.role != Leader {
 		return -1, n.currentTerm, false
 	}
 	n.log = append(n.log, LogEntry{Term: n.currentTerm, Command: cmd})
+	n.advanceCommitIndex() // a single-node cluster commits it right away
 	return len(n.log), n.currentTerm, true
 }
 
@@ -215,6 +222,11 @@ func (n *Node) becomeLeader() {
 		n.nextIndex[peer] = len(n.log) + 1
 		n.matchIndex[peer] = 0
 	}
+	// Append a no-op in our own term (§8). The commit rule (§5.4.2) only lets
+	// us commit entries from our term, so without this, entries left over from
+	// earlier terms would stay uncommitted until some client happened to write.
+	n.log = append(n.log, LogEntry{Term: n.currentTerm})
+	n.advanceCommitIndex() // a single-node cluster commits it right away
 }
 
 // broadcastAppendEntries sends each peer the entries it is missing (an empty

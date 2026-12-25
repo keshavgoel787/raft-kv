@@ -60,7 +60,7 @@ Errors are explicit about what happened: `503` means the request did not take ef
 ## Roadmap
 
 - [x] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss` (20 runs under `-race`).
-- [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
+- [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), election no-op (§8), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
 - [x] **3. Key-value API**: Get/Put/Delete over HTTP, leader redirects, linearizable reads through the log.
 - [ ] **4. Visualizer**: live node roles, terms and logs; kill, partition and lossy-network controls.
 - [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time.

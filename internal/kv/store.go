@@ -87,7 +87,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 
 // submit appends o to the Raft log and waits until it is applied.
 func (s *Store) submit(ctx context.Context, o op) (result, error) {
-	o.ID = rand.Uint64()
+	o.ID = rand.Uint64() | 1 // never 0: 0 marks entries that aren't requests
 	cmd, err := json.Marshal(o)
 	if err != nil {
 		return result{}, err
@@ -138,9 +138,14 @@ func (s *Store) applyLoop(applyCh <-chan raft.ApplyMsg, done <-chan struct{}) {
 			msg = m
 		}
 
+		// A no-op from a new leader (empty) or anything we can't decode: apply
+		// nothing (every node skips it identically). o stays zero, so its ID
+		// is 0 and a request waiting at this index learns its entry was lost.
 		var o op
-		if err := json.Unmarshal(msg.Command, &o); err != nil {
-			continue // not ours; every node skips it identically
+		if len(msg.Command) > 0 {
+			if err := json.Unmarshal(msg.Command, &o); err != nil {
+				o = op{}
+			}
 		}
 
 		s.mu.Lock()
