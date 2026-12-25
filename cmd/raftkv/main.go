@@ -8,14 +8,15 @@
 //
 //	GET|PUT|DELETE /keys/{key}   the key-value API (followers redirect to the leader)
 //	GET  /status                 this node's Raft state
-//	GET  /admin/cluster          every node's state, plus whether it is connected
-//	POST /admin/disconnect       cut this node off from the others
+//	GET  /admin/cluster          every node's state, log tail and the network settings
+//	GET  /admin/events           the same, streamed as Server-Sent Events
+//	POST /admin/disconnect       cut this node (or ?node=N) off from the others
 //	POST /admin/connect          reconnect it
+//	POST /admin/network          ?drop=0.2&delay=30ms: packet loss and latency
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,14 +29,8 @@ import (
 
 	"github.com/keshavgoel787/raft-kv/internal/kv"
 	"github.com/keshavgoel787/raft-kv/internal/raft"
+	"github.com/keshavgoel787/raft-kv/internal/viz"
 )
-
-// nodeView is one entry in GET /admin/cluster.
-type nodeView struct {
-	raft.Status
-	Connected bool   `json:"connected"`
-	Addr      string `json:"addr"`
-}
 
 func main() {
 	n := flag.Int("nodes", 3, "number of nodes in the cluster")
@@ -64,30 +59,15 @@ func main() {
 		stores[i] = kv.New(nodes[i], applyCh, done)
 	}
 
-	cluster := func(w http.ResponseWriter, r *http.Request) {
-		views := make([]nodeView, len(nodes))
-		for i, node := range nodes {
-			views[i] = nodeView{Status: node.Status(), Connected: net.IsConnected(i), Addr: addrOf(i)}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(views)
-	}
+	vs := viz.New(nodes, net, addrOf, done)
 
 	servers := make([]*http.Server, *n)
 	for i := range nodes {
 		mux := http.NewServeMux()
-		mux.Handle("/", kv.Handler(stores[i], nodes[i], addrOf))
-		mux.HandleFunc("GET /admin/cluster", cluster)
-		mux.HandleFunc("POST /admin/disconnect", func(w http.ResponseWriter, r *http.Request) {
-			net.Disconnect(i)
-			log.Printf("node %d disconnected", i)
-			w.WriteHeader(http.StatusNoContent)
-		})
-		mux.HandleFunc("POST /admin/connect", func(w http.ResponseWriter, r *http.Request) {
-			net.Connect(i)
-			log.Printf("node %d reconnected", i)
-			w.WriteHeader(http.StatusNoContent)
-		})
+		api := kv.Handler(stores[i], nodes[i], addrOf)
+		mux.Handle("/keys/", api)
+		mux.Handle("/status", api)
+		mux.Handle("/admin/", vs.Handler(i))
 		servers[i] = &http.Server{Addr: fmt.Sprintf(":%d", *basePort+i), Handler: mux}
 	}
 

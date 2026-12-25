@@ -177,3 +177,22 @@ func (s *Store) Snapshot() map[string]string {
 	}
 	return out
 }
+
+// Describe renders a log command for display, e.g. "put color=blue". It
+// returns "no-op" for a leader's election entry and "?" for anything else.
+func Describe(cmd []byte) string {
+	if len(cmd) == 0 {
+		return "no-op"
+	}
+	var o op
+	if err := json.Unmarshal(cmd, &o); err != nil {
+		return "?"
+	}
+	switch o.Kind {
+	case opPut:
+		return "put " + o.Key + "=" + o.Value
+	case opGet, opDelete:
+		return o.Kind + " " + o.Key
+	}
+	return "?"
+}

@@ -14,6 +14,30 @@ type Network struct {
 	connected map[int]bool
 	dropRate  float64 // 0..1, chance each RPC is lost
 	maxDelay  time.Duration
+	observer  func(Message)
+}
+
+// Message describes one RPC attempt, for observers such as the visualizer.
+type Message struct {
+	From      int    `json:"from"`
+	To        int    `json:"to"`
+	Kind      string `json:"kind"`      // "vote", "heartbeat" or "append"
+	Delivered bool   `json:"delivered"` // false if dropped or partitioned
+}
+
+// SetObserver registers f to be called for every RPC attempt. f runs on the
+// sender's goroutine, so it must be fast and must not call into a Node.
+func (net *Network) SetObserver(f func(Message)) {
+	net.mu.Lock()
+	defer net.mu.Unlock()
+	net.observer = f
+}
+
+// Unreliable returns the current drop rate and maximum delay.
+func (net *Network) Unreliable() (dropRate float64, maxDelay time.Duration) {
+	net.mu.Lock()
+	defer net.mu.Unlock()
+	return net.dropRate, net.maxDelay
 }
 
 func NewNetwork() *Network {
@@ -55,14 +79,18 @@ func (net *Network) SetUnreliable(dropRate float64, maxDelay time.Duration) {
 }
 
 // deliver returns the target node if a message from -> to should get through.
-func (net *Network) deliver(from, to int) (*Node, bool) {
+func (net *Network) deliver(from, to int, kind string) (*Node, bool) {
 	net.mu.Lock()
 	target, exists := net.nodes[to]
 	ok := exists && net.connected[from] && net.connected[to]
-	drop, delay := net.dropRate, net.maxDelay
+	drop, delay, observer := net.dropRate, net.maxDelay, net.observer
 	net.mu.Unlock()
 
-	if !ok || rand.Float64() < drop {
+	ok = ok && rand.Float64() >= drop
+	if observer != nil {
+		observer(Message{From: from, To: to, Kind: kind, Delivered: ok})
+	}
+	if !ok {
 		return nil, false
 	}
 	if delay > 0 {
@@ -72,7 +100,7 @@ func (net *Network) deliver(from, to int) (*Node, bool) {
 }
 
 func (net *Network) RequestVote(from, to int, args RequestVoteArgs) (RequestVoteReply, bool) {
-	target, ok := net.deliver(from, to)
+	target, ok := net.deliver(from, to, "vote")
 	if !ok {
 		return RequestVoteReply{}, false
 	}
@@ -80,7 +108,11 @@ func (net *Network) RequestVote(from, to int, args RequestVoteArgs) (RequestVote
 }
 
 func (net *Network) AppendEntries(from, to int, args AppendEntriesArgs) (AppendEntriesReply, bool) {
-	target, ok := net.deliver(from, to)
+	kind := "heartbeat"
+	if len(args.Entries) > 0 {
+		kind = "append"
+	}
+	target, ok := net.deliver(from, to, kind)
 	if !ok {
 		return AppendEntriesReply{}, false
 	}

@@ -40,8 +40,10 @@ curl -L localhost:8002/keys/color                    # green
 |---|---|
 | `GET` / `PUT` / `DELETE /keys/{key}` | Key-value API. `PUT` body is the value. Followers answer `307` to the leader. |
 | `GET /status` | This node's term, role, leader, log length and commit index |
-| `GET /admin/cluster` | All nodes' status and whether each is connected |
-| `POST /admin/disconnect`, `/admin/connect` | Cut this node off from the others, or reconnect it |
+| `GET /admin/cluster` | All nodes' state, last 20 log entries and the network settings |
+| `GET /admin/events` | The same, streamed every 100 ms as Server-Sent Events, plus every RPC sent (delivered or dropped) |
+| `POST /admin/disconnect`, `/admin/connect` | Cut this node (or `?node=N`) off from the others, or reconnect it |
+| `POST /admin/network?drop=0.2&delay=30ms` | Packet loss (0 to 1) and random latency (up to 1s) |
 
 Errors are explicit about what happened: `503` means the request did not take effect (no leader yet, or a new leader overwrote it) and is safe to retry; `504` means it timed out and *may* still take effect.
 
@@ -53,7 +55,7 @@ Errors are explicit about what happened: `503` means the request did not take ef
 | `internal/raft/network.go` | In-memory transport that can disconnect nodes, drop packets and add delay |
 | `internal/kv` | Key-value state machine and HTTP API. Every request, reads included, goes through the log, so reads are linearizable |
 | `cmd/raftkv` | Runs a local cluster: one HTTP server per node plus fault-injection endpoints |
-| `web/` | Visualizer: cluster state over WebSocket, buttons to inject faults |
+| `internal/viz` | Admin API and the visualizer's data: every node's state, log tail and each RPC, streamed as Server-Sent Events |
 
 <!-- Architecture diagram goes here -->
 

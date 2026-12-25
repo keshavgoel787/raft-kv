@@ -28,11 +28,12 @@ type Node struct {
 	log         []LogEntry
 
 	// Volatile state.
-	role          Role
-	leaderID      int // who we believe leads currentTerm; -1 if unknown
-	lastHeartbeat time.Time
-	commitIndex   int // highest log index known to be committed
-	lastApplied   int // highest log index sent on applyCh
+	role            Role
+	leaderID        int // who we believe leads currentTerm; -1 if unknown
+	lastHeartbeat   time.Time
+	electionTimeout time.Duration // current randomized timeout; set by run
+	commitIndex     int           // highest log index known to be committed
+	lastApplied     int           // highest log index sent on applyCh
 
 	// Leader-only state, reset on every election win (§5.3).
 	nextIndex  map[int]int // per peer: index of the next entry to send
@@ -98,6 +99,36 @@ type Status struct {
 	LeaderID    int    `json:"leader"` // -1 if unknown
 	LogLength   int    `json:"logLength"`
 	CommitIndex int    `json:"commitIndex"`
+
+	// Election timer, for drawing: how long since we last heard from a leader
+	// (or granted a vote), and how long we wait before starting an election.
+	HeartbeatAgeMs    int64 `json:"heartbeatAgeMs"`
+	ElectionTimeoutMs int64 `json:"electionTimeoutMs"`
+}
+
+// EntryView is one log entry as seen from outside, for the visualizer.
+type EntryView struct {
+	Index     int    `json:"index"`
+	Term      int    `json:"term"`
+	Committed bool   `json:"committed"`
+	Command   []byte `json:"-"` // empty for a leader's no-op
+}
+
+// LogTail returns up to the last k log entries, oldest first.
+func (n *Node) LogTail(k int) []EntryView {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	start := max(0, len(n.log)-k)
+	out := make([]EntryView, 0, len(n.log)-start)
+	for i := start; i < len(n.log); i++ {
+		out = append(out, EntryView{
+			Index:     i + 1,
+			Term:      n.log[i].Term,
+			Committed: i+1 <= n.commitIndex,
+			Command:   n.log[i].Command,
+		})
+	}
+	return out
 }
 
 // Status returns a snapshot of the node's state.
@@ -111,6 +142,9 @@ func (n *Node) Status() Status {
 		LeaderID:    n.leaderID,
 		LogLength:   len(n.log),
 		CommitIndex: n.commitIndex,
+
+		HeartbeatAgeMs:    time.Since(n.lastHeartbeat).Milliseconds(),
+		ElectionTimeoutMs: n.electionTimeout.Milliseconds(),
 	}
 }
 
@@ -183,7 +217,9 @@ func (n *Node) run() {
 	defer n.wg.Done()
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
-	timeout := randomElectionTimeout()
+	n.mu.Lock()
+	n.electionTimeout = randomElectionTimeout()
+	n.mu.Unlock()
 	var lastBroadcast time.Time
 
 	for {
@@ -195,7 +231,11 @@ func (n *Node) run() {
 
 		n.mu.Lock()
 		isLeader := n.role == Leader
-		expired := !isLeader && time.Since(n.lastHeartbeat) >= timeout
+		expired := !isLeader && time.Since(n.lastHeartbeat) >= n.electionTimeout
+		if expired {
+			// A fresh random timeout each round makes repeated split votes unlikely.
+			n.electionTimeout = randomElectionTimeout()
+		}
 		n.mu.Unlock()
 
 		switch {
@@ -203,8 +243,6 @@ func (n *Node) run() {
 			lastBroadcast = time.Now()
 			n.broadcastAppendEntries()
 		case expired:
-			// A fresh random timeout each round makes repeated split votes unlikely.
-			timeout = randomElectionTimeout()
 			n.startElection()
 		}
 	}
