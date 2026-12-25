@@ -185,3 +185,14 @@ func TestEventStream(t *testing.T) {
 		t.Fatalf("read %d frames without a delivered heartbeat from the leader (err: %v)", frames, sc.Err())
 	}
 }
+
+func TestPageIsServed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Page().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `new EventSource("/admin/events")`) {
+		t.Fatalf("page: code %d, %d bytes; want 200 with the visualizer script", rec.Code, rec.Body.Len())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("Content-Type = %q, want text/html", ct)
+	}
+}

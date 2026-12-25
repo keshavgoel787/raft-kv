@@ -7,6 +7,7 @@
 package viz
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -147,7 +148,19 @@ func (s *Server) broadcastLoop(done <-chan struct{}) {
 	}
 }
 
-// Handler returns the admin routes for the HTTP server of node self:
+//go:embed index.html
+var indexHTML []byte
+
+// Page serves the visualizer page.
+func Page() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(indexHTML)
+	})
+}
+
+// Handler returns the admin routes for the HTTP server of node self (pass -1
+// for a server that isn't a node, which then requires ?node=N):
 //
 //	GET  /admin/cluster              current Frame as JSON
 //	GET  /admin/events               Frames as Server-Sent Events
@@ -172,11 +185,14 @@ func (s *Server) setConnected(self int, connected bool) http.HandlerFunc {
 		id := self
 		if q := r.URL.Query().Get("node"); q != "" {
 			n, err := strconv.Atoi(q)
-			if err != nil || n < 0 || n >= len(s.nodes) {
-				http.Error(w, "node must be a node id", http.StatusBadRequest)
-				return
+			if err != nil {
+				n = -1
 			}
 			id = n
+		}
+		if id < 0 || id >= len(s.nodes) {
+			http.Error(w, "node must be a node id", http.StatusBadRequest)
+			return
 		}
 		if connected {
 			s.net.Connect(id)

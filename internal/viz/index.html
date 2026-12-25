@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>raft-kv visualizer</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-1: #ffffff;
+    --surface-2: #f4f4f4;
+    --surface-3: #e6e6e6;
+    --border: #d6d6d6;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    /* Role colors: categorical slots 1-3, validated all-pairs for CVD. */
+    --follower: #257de0;
+    --leader: #f47230;
+    --candidate: #00b894;
+    --cut: #9c9c9c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-1: #191919;
+      --surface-2: #232323;
+      --surface-3: #303030;
+      --border: #3a3a3a;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --follower: #338ced;
+      --leader: #e76624;
+      --candidate: #00a888;
+      --cut: #6b6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-1); color: var(--text-primary);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+    padding: 16px 24px; border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  header p { margin: 0; color: var(--text-secondary); flex: 1; min-width: 240px; }
+  header a { color: var(--text-secondary); }
+  #conn { font-size: 12px; color: var(--text-secondary); }
+  #conn.live::before { content: "● "; color: var(--candidate); }
+  #conn.down::before { content: "● "; color: var(--cut); }
+  main {
+    display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px;
+    padding: 16px 24px 24px; max-width: 1280px; margin: 0 auto;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  h2 {
+    font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--text-secondary); margin: 0 0 8px;
+  }
+  .panel { background: var(--surface-2); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  #summary { font-size: 15px; margin-bottom: 4px; }
+  #summary b { font-variant-numeric: tabular-nums; }
+  svg#ring { width: 100%; height: auto; display: block; }
+  .node { cursor: pointer; }
+  .node circle.body { fill: var(--surface-1); stroke-width: 4; transition: stroke .2s; }
+  .node.leader circle.body { stroke-width: 7; }
+  .node.cut circle.body { stroke-dasharray: 6 5; }
+  .node.cut { opacity: .55; }
+  .node:hover circle.body, .node:focus circle.body { fill: var(--surface-2); }
+  .node:focus { outline: none; }
+  .node text { fill: var(--text-primary); text-anchor: middle; pointer-events: none; }
+  .node .name { font-size: 22px; font-weight: 700; }
+  .node .term { font-size: 12px; fill: var(--text-secondary); }
+  .node .role { font-size: 13px; font-weight: 600; }
+  .node circle.timer { fill: none; stroke-width: 3; stroke-linecap: round; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 12px; height: 12px; border-radius: 50%; border: 3px solid; background: var(--surface-1); }
+  .dot { border-radius: 50%; display: inline-block; }
+  #tooltip {
+    position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Logs */
+  #logs { overflow-x: auto; }
+  .logrow { display: flex; align-items: stretch; gap: 0; margin-bottom: 6px; }
+  .logrow .who { width: 56px; flex: none; font-weight: 600; display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  .cell {
+    width: 92px; flex: none; margin-right: 2px; padding: 3px 5px; border-radius: 4px;
+    border: 1px solid var(--border); font: 11px/1.3 ui-monospace, "SF Mono", Menlo, monospace;
+    background: var(--surface-1); color: var(--text-secondary); overflow: hidden;
+  }
+  .cell.committed { background: var(--surface-3); color: var(--text-primary); border-style: solid; }
+  .cell:not(.committed) { border-style: dashed; }
+  .cell.newterm { box-shadow: inset 3px 0 0 var(--text-secondary); }
+  .cell.empty { visibility: hidden; }
+  .cell .idx { color: var(--text-secondary); }
+  .cell .cmd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .loghead { display: flex; margin-left: 56px; font: 11px ui-monospace, Menlo, monospace; color: var(--text-secondary); margin-bottom: 4px; }
+  .loghead span { width: 92px; margin-right: 2px; flex: none; }
+  /* Controls */
+  button, select, input[type=text] {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--text-secondary); }
+  button.primary { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+  .nodebtns { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
+  .row { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
+  .row input[type=text] { flex: 1; min-width: 0; }
+  label.slider { display: block; font-size: 13px; margin: 8px 0 2px; }
+  label.slider b { font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  #kvresult { font: 12px/1.4 ui-monospace, Menlo, monospace; min-height: 34px; white-space: pre-wrap; color: var(--text-secondary); }
+  #events { list-style: none; margin: 0; padding: 0; font-size: 12px; max-height: 200px; overflow-y: auto; }
+  #events li { padding: 3px 0; border-bottom: 1px solid var(--border); }
+  #events time { color: var(--text-secondary); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .hint { font-size: 12px; color: var(--text-secondary); margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>raft-kv</h1>
+  <p>A live Raft cluster. Cut off nodes, drop packets, and watch it elect leaders and keep the logs in agreement.</p>
+  <span id="conn" class="down">connecting</span>
+  <a href="https://github.com/keshavgoel787/raft-kv">source</a>
+</header>
+
+<main>
+  <section>
+    <div id="summary">Waiting for the cluster…</div>
+    <svg id="ring" viewBox="0 0 640 470" role="img" aria-label="Cluster nodes and the messages between them">
+      <g id="links"></g>
+      <g id="msgs"></g>
+      <g id="nodes"></g>
+    </svg>
+    <div class="legend" aria-label="Legend">
+      <span><i class="sw" style="border-color:var(--follower)"></i>follower</span>
+      <span><i class="sw" style="border-color:var(--candidate)"></i>candidate</span>
+      <span><i class="sw" style="border-color:var(--leader);border-width:4px"></i>leader</span>
+      <span><i class="sw" style="border-color:var(--cut);border-style:dashed"></i>cut off</span>
+      <span><i class="dot" style="width:7px;height:7px;background:var(--text-secondary)"></i>heartbeat</span>
+      <span><i class="dot" style="width:12px;height:12px;background:var(--leader)"></i>entries</span>
+      <span><i class="dot" style="width:10px;height:10px;background:var(--candidate)"></i>vote request</span>
+      <span>✕ dropped</span>
+      <span>ring = time left before a follower starts an election</span>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <h2>Logs <span style="text-transform:none;letter-spacing:0;font-weight:400">· solid = committed, dashed = not yet, bar = new term</span></h2>
+      <div id="logs"></div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="panel">
+      <h2>Faults</h2>
+      <div class="nodebtns" id="nodebtns"></div>
+      <div class="row" style="margin-top:8px"><button id="killLeader" class="primary" style="flex:1">Cut off the leader</button><button id="healAll">Reconnect all</button></div>
+      <label class="slider" for="drop">Packet loss <b id="dropv">0%</b></label>
+      <input type="range" id="drop" min="0" max="50" step="5" value="0">
+      <label class="slider" for="delay">Latency up to <b id="delayv">0 ms</b></label>
+      <input type="range" id="delay" min="0" max="200" step="10" value="0">
+    </div>
+
+    <div class="panel">
+      <h2>Key-value store</h2>
+      <div class="row"><input type="text" id="key" value="color" aria-label="Key" placeholder="key"><input type="text" id="val" value="blue" aria-label="Value" placeholder="value"></div>
+      <div class="row">
+        <select id="via" aria-label="Send to node"></select>
+        <button id="put">Put</button><button id="get">Get</button><button id="del">Delete</button>
+      </div>
+      <div id="kvresult">Send a request to any node; followers redirect to the leader.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Events</h2>
+      <ul id="events"></ul>
+    </div>
+  </aside>
+</main>
+<div id="tooltip" role="tooltip"></div>
+
+<script>
+"use strict";
+const SVGNS = "http://www.w3.org/2000/svg";
+const CX = 320, CY = 240, NODE_R = 46, TIMER_R = 55;
+const MSG_MS = 450; // on-screen travel time; real messages are near-instant
+
+let frame = null, frameAt = 0, prev = null;
+let positions = [];
+const flights = []; // messages in the air
+const $ = (id) => document.getElementById(id);
+
+// ---------- layout ----------
+function layout(n) {
+  const r = n <= 3 ? 150 : 165;
+  positions = Array.from({ length: n }, (_, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+    return { x: CX + r * Math.cos(a), y: CY + r * Math.sin(a) };
+  });
+  const links = $("links"); links.innerHTML = "";
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const l = document.createElementNS(SVGNS, "line");
+    l.setAttribute("x1", positions[i].x); l.setAttribute("y1", positions[i].y);
+    l.setAttribute("x2", positions[j].x); l.setAttribute("y2", positions[j].y);
+    l.setAttribute("stroke", "var(--border)"); l.setAttribute("stroke-width", "1.5");
+    l.dataset.a = i; l.dataset.b = j;
+    links.appendChild(l);
+  }
+  const g = $("nodes"); g.innerHTML = "";
+  const btns = $("nodebtns"); btns.innerHTML = "";
+  const via = $("via"); via.innerHTML = "";
+  positions.forEach((p, i) => {
+    const node = document.createElementNS(SVGNS, "g");
+    node.setAttribute("class", "node"); node.setAttribute("tabindex", "0");
+    node.setAttribute("role", "button");
+    node.innerHTML = `
+      <circle class="timer" cx="${p.x}" cy="${p.y}" r="${TIMER_R}"></circle>
+      <circle class="body" cx="${p.x}" cy="${p.y}" r="${NODE_R}"></circle>
+      <text class="name" x="${p.x}" y="${p.y + 2}">N${i}</text>
+      <text class="term" x="${p.x}" y="${p.y + 20}"></text>
+      <text class="role" x="${p.x}" y="${p.y + (p.y > CY + 10 ? 80 : -66)}"></text>`;
+    node.addEventListener("click", () => toggle(i));
+    node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(i); } });
+    node.addEventListener("mousemove", (e) => showTip(e, i));
+    node.addEventListener("mouseleave", hideTip);
+    g.appendChild(node);
+
+    const b = document.createElement("button");
+    b.id = "btn" + i; b.onclick = () => toggle(i);
+    btns.appendChild(b);
+
+    const o = document.createElement("option");
+    o.value = i; o.textContent = "via N" + i;
+    via.appendChild(o);
+  });
+}
+
+// ---------- data ----------
+function connect() {
+  const es = new EventSource("/admin/events");
+  es.onopen = () => { $("conn").className = "live"; $("conn").textContent = "live"; };
+  es.onerror = () => { $("conn").className = "down"; $("conn").textContent = "reconnecting"; };
+  es.onmessage = (e) => onFrame(JSON.parse(e.data));
+}
+
+function onFrame(f) {
+  if (!frame || frame.nodes.length !== f.nodes.length) layout(f.nodes.length);
+  prev = frame; frame = f; frameAt = performance.now();
+  diffEvents(prev, f);
+  spawnFlights(f.messages);
+  renderNodes(); renderLogs(); renderControls();
+}
+
+// Collapse a frame's messages to one flight per (from, to, kind, delivered),
+// so 50 ms heartbeats don't turn into a blur.
+function spawnFlights(msgs) {
+  const seen = new Set();
+  const now = performance.now();
+  for (const m of msgs) {
+    const k = `${m.from}>${m.to}:${m.kind}:${m.delivered}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (flights.length > 120) break;
+    flights.push({ ...m, start: now + Math.random() * 60 });
+  }
+}
+
+// ---------- rendering ----------
+function roleColor(n) {
+  if (!n.connected) return "var(--cut)";
+  return `var(--${n.role})`;
+}
+
+function leaderOf(f) {
+  // The connected leader with the highest term; an isolated old leader can
+  // still think it leads a lower term.
+  let best = null;
+  for (const n of f.nodes) if (n.role === "leader" && (!best || n.term > best.term || (n.connected && !best.connected))) best = n;
+  return best;
+}
+
+function renderNodes() {
+  const nodes = $("nodes").children;
+  frame.nodes.forEach((n, i) => {
+    const g = nodes[i];
+    g.setAttribute("class", `node ${n.role}${n.connected ? "" : " cut"}`);
+    g.setAttribute("aria-label", `Node ${i}, ${n.role}, term ${n.term}${n.connected ? "" : ", cut off"}. Press to ${n.connected ? "cut off" : "reconnect"}.`);
+    g.querySelector(".body").setAttribute("stroke", roleColor(n));
+    g.querySelector(".timer").setAttribute("stroke", roleColor(n));
+    g.querySelector(".term").textContent = `term ${n.term}`;
+    g.querySelector(".role").textContent = n.connected ? n.role : `${n.role} · cut off`;
+  });
+  [...$("links").children].forEach((l) => {
+    const a = frame.nodes[l.dataset.a], b = frame.nodes[l.dataset.b];
+    l.setAttribute("stroke-dasharray", a.connected && b.connected ? "" : "4 6");
+  });
+  const L = leaderOf(frame);
+  $("summary").innerHTML = L
+    ? `Leader <b>N${L.id}</b> · term <b>${L.term}</b> · committed through index <b>${L.commitIndex}</b>${L.connected ? "" : " · <i>cut off, a new election is due</i>"}`
+    : `No leader · election in progress`;
+}
+
+function renderLogs() {
+  // Align entries by log index across nodes so conflicts line up.
+  let hi = 0;
+  for (const n of frame.nodes) for (const e of n.log) hi = Math.max(hi, e.index);
+  const cols = 9, lo = Math.max(1, hi - cols + 1);
+  let html = `<div class="loghead">`;
+  for (let i = lo; i <= Math.max(hi, lo); i++) html += `<span>#${i}</span>`;
+  html += `</div>`;
+  frame.nodes.forEach((n, id) => {
+    const byIdx = new Map(n.log.map((e) => [e.index, e]));
+    html += `<div class="logrow"><div class="who"><i class="sw" style="border-color:${roleColor(n)};width:10px;height:10px;border-width:2px"></i>N${id}</div>`;
+    for (let i = lo; i <= hi; i++) {
+      const e = byIdx.get(i);
+      if (!e) { html += `<div class="cell empty"></div>`; continue; }
+      const before = byIdx.get(i - 1);
+      const cls = ["cell", e.committed ? "committed" : "", before && before.term !== e.term ? "newterm" : ""].join(" ");
+      const cmd = esc(e.command);
+      // "put fruit=apple" -> verb on the term line, the rest on its own line.
+      const sp = cmd.indexOf(" ");
+      const verb = sp < 0 ? "" : cmd.slice(0, sp), rest = sp < 0 ? cmd : cmd.slice(sp + 1);
+      html += `<div class="${cls}" title="index ${e.index} · term ${e.term} · ${cmd}${e.committed ? " · committed" : " · not committed"}"><div class="idx">t${e.term} ${verb}</div><div class="cmd">${rest}</div></div>`;
+    }
+    html += `</div>`;
+  });
+  $("logs").innerHTML = html;
+}
+
+function renderControls() {
+  frame.nodes.forEach((n, i) => {
+    const b = $("btn" + i);
+    b.textContent = n.connected ? `Cut N${i}` : `Restore N${i}`;
+    b.setAttribute("aria-pressed", String(!n.connected));
+  });
+  const dropPct = Math.round(frame.network.dropRate * 100);
+  if (document.activeElement !== $("drop")) $("drop").value = dropPct;
+  if (document.activeElement !== $("delay")) $("delay").value = frame.network.maxDelayMs;
+  $("dropv").textContent = $("drop").value + "%";
+  $("delayv").textContent = $("delay").value + " ms";
+}
+
+// Timer rings and messages animate between frames.
+function tick(now) {
+  if (frame) {
+    const nodes = $("nodes").children;
+    frame.nodes.forEach((n, i) => {
+      const ring = nodes[i] && nodes[i].querySelector(".timer");
+      if (!ring) return;
+      if (n.role === "leader" || !n.electionTimeoutMs) { ring.style.opacity = 0; return; }
+      const age = n.heartbeatAgeMs + (now - frameAt);
+      const left = Math.max(0, 1 - age / n.electionTimeoutMs);
+      const c = 2 * Math.PI * TIMER_R;
+      ring.style.opacity = 1;
+      ring.setAttribute("stroke-dasharray", `${c * left} ${c}`);
+      ring.setAttribute("transform", `rotate(-90 ${positions[i].x} ${positions[i].y})`);
+    });
+  }
+  drawFlights(now);
+  requestAnimationFrame(tick);
+}
+
+function drawFlights(now) {
+  const g = $("msgs");
+  let html = "";
+  for (let k = flights.length - 1; k >= 0; k--) {
+    const f = flights[k];
+    const t = (now - f.start) / MSG_MS;
+    if (t < 0) continue;
+    if (t >= 1 || !positions[f.from] || !positions[f.to]) { flights.splice(k, 1); continue; }
+    const a = positions[f.from], b = positions[f.to];
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+    const ux = dx / len, uy = dy / len;
+    const sx = a.x + ux * NODE_R, sy = a.y + uy * NODE_R;
+    const travel = len - 2 * NODE_R;
+    // Dropped messages stop halfway and fade out.
+    const p = f.delivered ? t : Math.min(t, 0.5);
+    const x = sx + ux * travel * p, y = sy + uy * travel * p;
+    const opacity = f.delivered ? 1 : (t < 0.5 ? 1 : 1 - (t - 0.5) * 2);
+    if (!f.delivered && t >= 0.5) {
+      html += `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="13" fill="var(--text-secondary)" opacity="${opacity}">✕</text>`;
+      continue;
+    }
+    const r = f.kind === "append" ? 6 : f.kind === "vote" ? 5 : 3.5;
+    const fill = f.kind === "append" ? "var(--leader)" : f.kind === "vote" ? "var(--candidate)" : "var(--text-secondary)";
+    html += `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" stroke="var(--surface-1)" stroke-width="1.5" opacity="${opacity}"/>`;
+  }
+  g.innerHTML = html;
+}
+
+// ---------- events ----------
+function diffEvents(a, b) {
+  if (!a) { addEvent("Connected to the cluster"); return; }
+  b.nodes.forEach((n, i) => {
+    const o = a.nodes[i];
+    if (!o) return;
+    if (o.connected && !n.connected) addEvent(`N${i} cut off`);
+    if (!o.connected && n.connected) addEvent(`N${i} reconnected`);
+    if (n.role === "candidate" && (o.role !== "candidate" || n.term > o.term)) addEvent(`N${i} timed out and started an election for term ${n.term}`);
+    if (n.role === "leader" && (o.role !== "leader" || n.term !== o.term)) addEvent(`N${i} won term ${n.term} and is leader`);
+    if (o.role === "leader" && n.role !== "leader") addEvent(`N${i} stepped down (saw term ${n.term})`);
+  });
+}
+
+function addEvent(text) {
+  const li = document.createElement("li");
+  const t = new Date();
+  li.innerHTML = `<time>${t.toLocaleTimeString([], { hour12: false })}</time>${esc(text)}`;
+  const ul = $("events");
+  ul.prepend(li);
+  while (ul.children.length > 40) ul.lastChild.remove();
+}
+
+// ---------- actions ----------
+async function toggle(i) {
+  const n = frame && frame.nodes[i];
+  if (!n) return;
+  await fetch(`/admin/${n.connected ? "disconnect" : "connect"}?node=${i}`, { method: "POST" });
+}
+
+$("killLeader").onclick = () => {
+  const L = frame && leaderOf(frame);
+  if (L && L.connected) toggle(L.id);
+};
+$("healAll").onclick = () => frame && frame.nodes.forEach((n, i) => { if (!n.connected) toggle(i); });
+
+function setNetwork() {
+  $("dropv").textContent = $("drop").value + "%";
+  $("delayv").textContent = $("delay").value + " ms";
+  fetch(`/admin/network?drop=${$("drop").value / 100}&delay=${$("delay").value}ms`, { method: "POST" });
+}
+$("drop").oninput = setNetwork;
+$("delay").oninput = setNetwork;
+
+async function kv(method) {
+  const key = $("key").value.trim();
+  if (!key) { $("kvresult").textContent = "Enter a key."; return; }
+  const via = $("via").value;
+  const url = `/n/${via}/keys/${encodeURIComponent(key)}`;
+  $("kvresult").textContent = `${method} via N${via}…`;
+  const started = performance.now();
+  try {
+    const resp = await fetch(url, { method, body: method === "PUT" ? $("val").value : undefined });
+    const body = (await resp.text()).trim();
+    const ms = Math.round(performance.now() - started);
+    const servedBy = (resp.url.match(/\/n\/(\d+)\//) || [])[1];
+    const hop = resp.redirected ? ` · N${via} redirected to leader N${servedBy}` : "";
+    const shown = resp.status === 200 ? `"${body}"` : resp.status === 204 ? "ok" : body;
+    $("kvresult").textContent = `${method} ${key} → ${resp.status} ${shown}\n${ms} ms${hop}`;
+  } catch (err) {
+    $("kvresult").textContent = `${method} failed: ${err}`;
+  }
+}
+$("put").onclick = () => kv("PUT");
+$("get").onclick = () => kv("GET");
+$("del").onclick = () => kv("DELETE");
+
+// ---------- tooltip ----------
+function showTip(e, i) {
+  const n = frame && frame.nodes[i];
+  if (!n) return;
+  const tip = $("tooltip");
+  tip.innerHTML = `<b>N${i}</b> · ${n.role}${n.connected ? "" : " · cut off"}<br>term ${n.term} · voted leader: ${n.leader >= 0 ? "N" + n.leader : "unknown"}<br>log length ${n.logLength} · committed ${n.commitIndex}<br>election timeout ${n.electionTimeoutMs} ms<br><span style="color:var(--text-secondary)">click to ${n.connected ? "cut off" : "reconnect"}</span>`;
+  tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 230) + "px";
+  tip.style.top = e.clientY + 14 + "px";
+}
+function hideTip() { $("tooltip").style.display = "none"; }
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+connect();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

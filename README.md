@@ -18,8 +18,16 @@ Raft is how etcd, Consul and CockroachDB keep replicas in agreement. This projec
 ```sh
 make test   # run the test suite
 make race   # tests under the race detector, 3 runs
-make run    # start a 3-node cluster on ports 8001-8003
+make run    # start a 3-node cluster; open http://localhost:8000 for the visualizer
 ```
+
+### The visualizer
+
+Open **http://localhost:8000** while `make run` is going. Each node is a circle colored by role, with a ring that drains as its election timer runs down. Heartbeats, log entries and vote requests fly between nodes; dropped ones stop halfway with a ✕. Below, every node's log is lined up by index, so you can watch a cut-off node fall behind and get repaired when it returns.
+
+Try: **Cut off the leader** and watch a follower's ring run out and win the next term; write a key while a node is cut off; raise packet loss to 30% and watch elections get messier but never produce two leaders in one term.
+
+The UI server also puts the whole cluster behind one port: `localhost:8000/n/{id}/keys/{key}` reaches node `id`, and followers redirect to `/n/{leader}/...`.
 
 ### Try failover
 
@@ -64,7 +72,7 @@ Errors are explicit about what happened: `503` means the request did not take ef
 - [x] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss` (20 runs under `-race`).
 - [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), election no-op (§8), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
 - [x] **3. Key-value API**: Get/Put/Delete over HTTP, leader redirects, linearizable reads through the log.
-- [ ] **4. Visualizer**: live node roles, terms and logs; kill, partition and lossy-network controls.
+- [ ] **4. Visualizer**: live node roles, terms, election timers, logs and RPCs; cut-off, packet-loss and latency controls; key-value panel. *(Page done; GIF and hosted demo next.)*
 - [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time.
 
 ## Results

@@ -2,9 +2,14 @@
 // node gets its own HTTP server, and the nodes talk over an in-memory network
 // that can be cut per node, to demo failover.
 //
-//	raftkv -nodes 3 -port 8001
+//	raftkv -nodes 3 -port 8001 -ui 8000
 //
-// Node i listens on port+i and serves:
+// The UI server (default :8000) serves the visualizer at / and puts the whole
+// cluster behind one port: /n/{id}/keys/{key} and /n/{id}/status reach node
+// id, and followers redirect to /n/{leader}/..., so the page never crosses
+// origins and the demo can be hosted behind a single port.
+//
+// Node i also listens on port+i and serves:
 //
 //	GET|PUT|DELETE /keys/{key}   the key-value API (followers redirect to the leader)
 //	GET  /status                 this node's Raft state
@@ -35,6 +40,7 @@ import (
 func main() {
 	n := flag.Int("nodes", 3, "number of nodes in the cluster")
 	basePort := flag.Int("port", 8001, "node i listens on port+i")
+	uiPort := flag.Int("ui", 8000, "port for the visualizer and single-port API")
 	flag.Parse()
 	if *n < 1 {
 		log.Fatal("-nodes must be at least 1")
@@ -71,13 +77,27 @@ func main() {
 		servers[i] = &http.Server{Addr: fmt.Sprintf(":%d", *basePort+i), Handler: mux}
 	}
 
-	for i, node := range nodes {
-		node.Start()
+	// The single-port UI server: page, admin, and every node under /n/{id}/.
+	ui := http.NewServeMux()
+	ui.Handle("GET /{$}", viz.Page())
+	ui.Handle("/admin/", vs.Handler(-1))
+	uiAddrOf := func(id int) string { return fmt.Sprintf("/n/%d", id) }
+	for i := range nodes {
+		prefix := fmt.Sprintf("/n/%d", i)
+		ui.Handle(prefix+"/", http.StripPrefix(prefix, kv.Handler(stores[i], nodes[i], uiAddrOf)))
+	}
+	servers = append(servers, &http.Server{Addr: fmt.Sprintf(":%d", *uiPort), Handler: ui})
+
+	for _, srv := range servers {
 		go func() {
-			if err := servers[i].ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Fatalf("node %d: %v", i, err)
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("%s: %v", srv.Addr, err)
 			}
 		}()
+	}
+	log.Printf("visualizer: http://localhost:%d", *uiPort)
+	for i, node := range nodes {
+		node.Start()
 		log.Printf("node %d listening on %s", i, addrOf(i))
 	}
 	go logLeaderChanges(nodes)
