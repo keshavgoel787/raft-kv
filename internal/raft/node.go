@@ -409,6 +409,12 @@ func (n *Node) startElection() {
 // becomeFollower moves to a newer term and clears our vote. Any node that sees
 // a higher term in any message must do this (§5.1). Caller holds n.mu.
 func (n *Node) becomeFollower(term int) {
+	if n.role == Leader {
+		// A leader never touches lastHeartbeat, so it is stale by now. Without a
+		// reset, a deposed leader would start an election on its very next tick
+		// and force the real leader to step down for nothing.
+		n.lastHeartbeat = time.Now()
+	}
 	n.currentTerm = term
 	n.votedFor = -1
 	n.role = Follower

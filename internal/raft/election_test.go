@@ -232,6 +232,33 @@ func TestReElection(t *testing.T) {
 	c.checkOneLeader(up)
 }
 
+// A deposed leader that rejoins should quietly become a follower. It must not
+// start an election of its own and knock the healthy leader out of office.
+func TestRejoiningLeaderDoesNotDisrupt(t *testing.T) {
+	const n = 3
+	c := newCluster(t, n)
+	up := allConnected(n)
+
+	// Whether the old leader hears the new leader's heartbeat or a rejected
+	// reply first is a race, so repeat to make the bad path near-certain.
+	for round := 0; round < 4; round++ {
+		old := c.checkOneLeader(up)
+		time.Sleep(2 * ElectionTimeoutMax) // lead long enough for our timer to go stale
+		c.net.Disconnect(old)
+		up[old] = false
+		leader := c.checkOneLeader(up)
+		term, _ := c.nodes[leader].State()
+
+		c.net.Connect(old)
+		up[old] = true
+		time.Sleep(2 * ElectionTimeoutMax)
+		if now, isLeader := c.nodes[leader].State(); now != term || !isLeader {
+			t.Fatalf("round %d: node %d rejoined and disrupted leader %d (term %d -> %d, still leader: %v)",
+				round, old, leader, term, now, isLeader)
+		}
+	}
+}
+
 func TestElectionUnderPacketLoss(t *testing.T) {
 	c := newCluster(t, 5)
 	c.net.SetUnreliable(0.1, 10*time.Millisecond)
