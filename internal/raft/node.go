@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"fmt"
 	"math/rand"
 	"slices"
 	"sync"
@@ -22,7 +23,9 @@ type Node struct {
 	peers     []int // ids of the other nodes, not including this one
 	transport Transport
 
-	// Persistent state (§5, Figure 2). Kept in memory for now.
+	// Persistent state (§5, Figure 2): saved to storage before any change
+	// to it becomes visible to another node or a client.
+	storage     Storage // nil: nothing survives a restart
 	currentTerm int
 	votedFor    int // -1 when no vote cast this term
 	log         []LogEntry
@@ -41,8 +44,9 @@ type Node struct {
 
 	applyCh chan<- ApplyMsg // committed entries go here; may be nil
 
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
 }
 
 // NewNode creates a stopped node. Call Start to begin participating.
@@ -58,6 +62,23 @@ func NewNode(id int, peers []int, t Transport, applyCh chan<- ApplyMsg) *Node {
 		applyCh:   applyCh,
 		stopCh:    make(chan struct{}),
 	}
+}
+
+// NewNodeWithStorage is NewNode for a node whose term, vote and log survive
+// restarts: it resumes from whatever storage last saved. commitIndex starts
+// at 0 again, so a restarted node re-applies its log from index 1 once the
+// leader tells it what is committed.
+func NewNodeWithStorage(id int, peers []int, t Transport, applyCh chan<- ApplyMsg, storage Storage) (*Node, error) {
+	n := NewNode(id, peers, t, applyCh)
+	n.storage = storage
+	state, ok, err := storage.Load()
+	if err != nil {
+		return nil, fmt.Errorf("raft: node %d: loading state: %w", id, err)
+	}
+	if ok {
+		n.currentTerm, n.votedFor, n.log = state.Term, state.VotedFor, state.Log
+	}
+	return n, nil
 }
 
 // Submit asks the node to replicate cmd. If this node is not the leader it
@@ -77,6 +98,7 @@ func (n *Node) Submit(cmd []byte) (index, term int, isLeader bool) {
 		return -1, n.currentTerm, false
 	}
 	n.log = append(n.log, LogEntry{Term: n.currentTerm, Command: cmd})
+	n.persist()
 	n.advanceCommitIndex() // a single-node cluster commits it right away
 	return len(n.log), n.currentTerm, true
 }
@@ -195,9 +217,10 @@ func (n *Node) applyLoop() {
 	}
 }
 
-// Stop halts the node and waits for its goroutines to exit.
+// Stop halts the node and waits for its goroutines to exit. Calling it
+// again does nothing.
 func (n *Node) Stop() {
-	close(n.stopCh)
+	n.stopOnce.Do(func() { close(n.stopCh) })
 	n.wg.Wait()
 }
 
@@ -264,6 +287,7 @@ func (n *Node) becomeLeader() {
 	// us commit entries from our term, so without this, entries left over from
 	// earlier terms would stay uncommitted until some client happened to write.
 	n.log = append(n.log, LogEntry{Term: n.currentTerm})
+	n.persist()
 	n.advanceCommitIndex() // a single-node cluster commits it right away
 }
 
@@ -363,6 +387,7 @@ func (n *Node) startElection() {
 	n.votedFor = n.id // vote for ourselves
 	n.leaderID = -1   // the old leader is presumed dead
 	n.lastHeartbeat = time.Now()
+	n.persist() // before asking for votes: the new term and our vote must stick
 	term := n.currentTerm
 	lastIndex, lastTerm := n.lastLogInfo()
 	n.mu.Unlock()
@@ -429,6 +454,21 @@ func (n *Node) becomeFollower(term int) {
 	n.votedFor = -1
 	n.role = Follower
 	n.leaderID = -1 // a new term: we don't know its leader yet
+	n.persist()
+}
+
+// persist saves the term, vote and log. Caller holds n.mu, and calls it after
+// changing any of them and before anyone can observe the change. If the
+// state can't be saved the node must not go on: a forgotten vote or entry
+// can elect two leaders or lose a committed write, while a stopped node is
+// just a crash, which Raft handles.
+func (n *Node) persist() {
+	if n.storage == nil {
+		return
+	}
+	if err := n.storage.Save(PersistentState{Term: n.currentTerm, VotedFor: n.votedFor, Log: n.log}); err != nil {
+		panic(fmt.Sprintf("raft: node %d: saving state: %v", n.id, err))
+	}
 }
 
 // lastLogInfo returns the index and term of our last log entry. Indexes are
@@ -467,6 +507,7 @@ func (n *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	if canVote && upToDate {
 		n.votedFor = args.CandidateID
 		n.lastHeartbeat = time.Now() // granting a vote resets our election timer
+		n.persist()                  // before the reply leaves
 		return RequestVoteReply{Term: n.currentTerm, VoteGranted: true}
 	}
 	return RequestVoteReply{Term: n.currentTerm, VoteGranted: false}
@@ -514,6 +555,7 @@ func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 			n.log = n.log[:index-1] // conflict: drop it and everything after
 		}
 		n.log = append(n.log, args.Entries[i:]...)
+		n.persist() // before we tell the leader we have them
 		break
 	}
 

@@ -12,6 +12,8 @@ type cluster struct {
 	t     *testing.T
 	net   *Network
 	nodes []*Node
+	// storage[i] outlives node i's crashes, like a disk would.
+	storage []*MemoryStorage
 
 	mu      sync.Mutex
 	applied []map[int]string // per node: index -> command it applied
@@ -24,17 +26,15 @@ func newCluster(t *testing.T, n int) *cluster {
 	net := NewNetwork()
 	c := &cluster{t: t, net: net, done: make(chan struct{})}
 	for i := 0; i < n; i++ {
-		var peers []int
-		for j := 0; j < n; j++ {
-			if j != i {
-				peers = append(peers, j)
-			}
-		}
 		applyCh := make(chan ApplyMsg)
 		c.applied = append(c.applied, map[int]string{})
 		go c.collect(i, applyCh)
 
-		node := NewNode(i, peers, net, applyCh)
+		c.storage = append(c.storage, NewMemoryStorage())
+		node, err := NewNodeWithStorage(i, peersOf(i, n), net, applyCh, c.storage[i])
+		if err != nil {
+			t.Fatal(err)
+		}
 		net.Register(node)
 		c.nodes = append(c.nodes, node)
 	}
@@ -49,6 +49,18 @@ func newCluster(t *testing.T, n int) *cluster {
 	})
 	return c
 }
+
+func peersOf(id, n int) []int {
+	var peers []int
+	for j := 0; j < n; j++ {
+		if j != id {
+			peers = append(peers, j)
+		}
+	}
+	return peers
+}
+
+func (c *cluster) peersOf(id int) []int { return peersOf(id, len(c.nodes)) }
 
 // collect records what node id applies and checks the two safety rules:
 // entries arrive in index order, and no two nodes apply different commands

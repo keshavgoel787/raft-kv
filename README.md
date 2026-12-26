@@ -88,7 +88,7 @@ To run the same image locally: `docker build -t raft-kv . && docker run -p 8080:
 - [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), election no-op (§8), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
 - [x] **3. Key-value API**: Get/Put/Delete over HTTP, leader redirects, linearizable reads through the log.
 - [x] **4. Visualizer**: live node roles, terms, election timers, logs and RPCs; cut-off, packet-loss and latency controls; key-value panel. Watching it caught a real bug: a rejoining leader forced a needless election (`TestRejoiningLeaderDoesNotDisrupt`). *(Hosted demo to come.)*
-- [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time.
+- [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time. *(Term, vote and log now survive crashes, tested with simulated restarts in `persist_test.go`; writing to real files next.)*
 
 ## Results
 
