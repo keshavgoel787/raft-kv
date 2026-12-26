@@ -22,6 +22,8 @@ Raft is how etcd, Consul and CockroachDB keep replicas in agreement. This projec
 make test   # run the test suite
 make race   # tests under the race detector, 3 runs
 make run    # start a 3-node cluster; open http://localhost:8000 for the visualizer
+            # state is kept in .data/, so Ctrl-C and run again picks up where it left off
+make clean-data
 make gif    # re-record docs/demo.gif (needs node, ffmpeg and Chrome)
 ```
 
@@ -88,7 +90,7 @@ To run the same image locally: `docker build -t raft-kv . && docker run -p 8080:
 - [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), election no-op (§8), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
 - [x] **3. Key-value API**: Get/Put/Delete over HTTP, leader redirects, linearizable reads through the log.
 - [x] **4. Visualizer**: live node roles, terms, election timers, logs and RPCs; cut-off, packet-loss and latency controls; key-value panel. Watching it caught a real bug: a rejoining leader forced a needless election (`TestRejoiningLeaderDoesNotDisrupt`). *(Hosted demo to come.)*
-- [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time. *(Term, vote and log now survive crashes, tested with simulated restarts in `persist_test.go`; writing to real files next.)*
+- [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time. *(Term, vote and log survive restarts: `-data-dir` writes each node's state crash-safely (temp file, fsync, rename, fsync dir) with a CRC-32C checksum. Benchmarks next.)*
 
 ## Results
 

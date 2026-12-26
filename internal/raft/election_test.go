@@ -13,7 +13,7 @@ type cluster struct {
 	net   *Network
 	nodes []*Node
 	// storage[i] outlives node i's crashes, like a disk would.
-	storage []*MemoryStorage
+	storage []Storage
 
 	mu      sync.Mutex
 	applied []map[int]string // per node: index -> command it applied
@@ -23,6 +23,12 @@ type cluster struct {
 
 func newCluster(t *testing.T, n int) *cluster {
 	t.Helper()
+	return newClusterWithStorage(t, n, func(int) Storage { return NewMemoryStorage() })
+}
+
+// newClusterWithStorage is newCluster with node i keeping its state in newStorage(i).
+func newClusterWithStorage(t *testing.T, n int, newStorage func(i int) Storage) *cluster {
+	t.Helper()
 	net := NewNetwork()
 	c := &cluster{t: t, net: net, done: make(chan struct{})}
 	for i := 0; i < n; i++ {
@@ -30,7 +36,7 @@ func newCluster(t *testing.T, n int) *cluster {
 		c.applied = append(c.applied, map[int]string{})
 		go c.collect(i, applyCh)
 
-		c.storage = append(c.storage, NewMemoryStorage())
+		c.storage = append(c.storage, newStorage(i))
 		node, err := NewNodeWithStorage(i, peersOf(i, n), net, applyCh, c.storage[i])
 		if err != nil {
 			t.Fatal(err)

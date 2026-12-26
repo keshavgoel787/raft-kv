@@ -9,6 +9,9 @@
 // id, and followers redirect to /n/{leader}/..., so the page never crosses
 // origins and the demo can be hosted behind a single port.
 //
+// With -data-dir, each node keeps its term, vote and log in dir/node-N, so
+// the cluster picks up where it left off after a restart.
+//
 // With -demo (for a public deployment) only the UI port is served, request
 // sizes are capped, faults heal themselves after a few minutes, and the
 // process exits when a log fills up so the platform restarts it fresh.
@@ -33,6 +36,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -45,6 +49,7 @@ func main() {
 	n := flag.Int("nodes", 3, "number of nodes in the cluster")
 	basePort := flag.Int("port", 8001, "node i listens on port+i")
 	uiPort := flag.Int("ui", 8000, "port for the visualizer and single-port API")
+	dataDir := flag.String("data-dir", "", "keep each node's state in this directory (default: memory only)")
 	demo := flag.Bool("demo", false, "public-demo mode: UI port only, small requests, self-healing (see demo.go)")
 	flag.Parse()
 	if *n < 1 {
@@ -65,7 +70,17 @@ func main() {
 			}
 		}
 		applyCh := make(chan raft.ApplyMsg)
-		nodes[i] = raft.NewNode(i, peers, net, applyCh)
+		if *dataDir == "" {
+			nodes[i] = raft.NewNode(i, peers, net, applyCh)
+		} else {
+			storage, err := raft.NewFileStorage(filepath.Join(*dataDir, fmt.Sprintf("node-%d", i)))
+			if err != nil {
+				log.Fatal(err)
+			}
+			if nodes[i], err = raft.NewNodeWithStorage(i, peers, net, applyCh, storage); err != nil {
+				log.Fatal(err)
+			}
+		}
 		net.Register(nodes[i])
 		stores[i] = kv.New(nodes[i], applyCh, done)
 	}
