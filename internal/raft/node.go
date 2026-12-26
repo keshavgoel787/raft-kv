@@ -375,6 +375,16 @@ func (n *Node) startElection() {
 	}
 	votes := 1 // our own
 	majority := (len(n.peers)+1)/2 + 1
+	if votes >= majority {
+		// A one-node cluster: our own vote wins, and no reply will ever arrive
+		// to trigger the check below.
+		n.mu.Lock()
+		if n.role == Candidate && n.currentTerm == term {
+			n.becomeLeader()
+		}
+		n.mu.Unlock()
+		return
+	}
 
 	for _, peer := range n.peers {
 		go func(peer int) {

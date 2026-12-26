@@ -264,3 +264,11 @@ func TestElectionUnderPacketLoss(t *testing.T) {
 	c.net.SetUnreliable(0.1, 10*time.Millisecond)
 	c.checkOneLeader(nil)
 }
+
+// With no peers, our own vote is a majority: a one-node cluster must still
+// elect itself (votes are otherwise only counted as peers reply).
+func TestSingleNodeElectsItself(t *testing.T) {
+	c := newCluster(t, 1)
+	c.checkOneLeader(nil)
+	c.one("x", 1)
+}
