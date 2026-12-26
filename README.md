@@ -71,6 +71,17 @@ Errors are explicit about what happened: `503` means the request did not take ef
 
 <!-- Architecture diagram goes here -->
 
+## Deploying the demo
+
+The repo ships a [Dockerfile](Dockerfile) (an 8.5 MB distroless image) and a [fly.toml](fly.toml). The container runs `raftkv -demo`, which serves only the single UI port and adds safeguards for a cluster shared by strangers: values are capped at 256 bytes, faults left behind heal after 3 minutes, and since nothing compacts the log yet, the process exits once a log reaches 10,000 entries so Fly restarts it fresh.
+
+```sh
+fly launch --no-deploy --copy-config   # first time: creates the app (rename it if taken)
+fly deploy --ha=false                  # exactly one machine: the cluster lives in one process
+```
+
+To run the same image locally: `docker build -t raft-kv . && docker run -p 8080:8080 raft-kv`, then open http://localhost:8080.
+
 ## Roadmap
 
 - [x] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss` (20 runs under `-race`).

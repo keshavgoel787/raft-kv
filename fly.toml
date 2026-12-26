@@ -1,0 +1,38 @@
+# Fly.io config for the public demo. Deploy with:  fly deploy --ha=false
+#
+# The whole cluster lives in one process, so run exactly ONE machine: with two,
+# visitors would be load-balanced between two unrelated clusters.
+# App names are global on Fly; change `app` if this one is taken.
+app = "raft-kv-demo"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Sleep when nobody is watching; wake on the next visit with a fresh cluster.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"   # each open page holds one event stream
+    soft_limit = 150
+    hard_limit = 200
+
+  [[http_service.checks]]
+    grace_period = "5s"
+    interval = "30s"
+    method = "GET"
+    path = "/"
+    timeout = "2s"
+
+# demo mode exits on purpose when a log fills up; come back with a fresh cluster.
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

@@ -10,3 +10,13 @@ jobs:
           go-version-file: go.mod
       - run: make lint
       - run: go test -race -count=3 ./...
+  docker:
+    # The image the demo deploys: build it and check it serves the page.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t raft-kv-demo .
+      - run: |
+          docker run -d --name demo -p 8080:8080 raft-kv-demo
+          for i in $(seq 30); do curl -sf -o /dev/null http://localhost:8080/ && exit 0; sleep 1; done
+          docker logs demo; exit 1

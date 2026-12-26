@@ -9,6 +9,10 @@
 // id, and followers redirect to /n/{leader}/..., so the page never crosses
 // origins and the demo can be hosted behind a single port.
 //
+// With -demo (for a public deployment) only the UI port is served, request
+// sizes are capped, faults heal themselves after a few minutes, and the
+// process exits when a log fills up so the platform restarts it fresh.
+//
 // Node i also listens on port+i and serves:
 //
 //	GET|PUT|DELETE /keys/{key}   the key-value API (followers redirect to the leader)
@@ -41,6 +45,7 @@ func main() {
 	n := flag.Int("nodes", 3, "number of nodes in the cluster")
 	basePort := flag.Int("port", 8001, "node i listens on port+i")
 	uiPort := flag.Int("ui", 8000, "port for the visualizer and single-port API")
+	demo := flag.Bool("demo", false, "public-demo mode: UI port only, small requests, self-healing (see demo.go)")
 	flag.Parse()
 	if *n < 1 {
 		log.Fatal("-nodes must be at least 1")
@@ -67,14 +72,17 @@ func main() {
 
 	vs := viz.New(nodes, net, addrOf, done)
 
-	servers := make([]*http.Server, *n)
+	var servers []*http.Server
 	for i := range nodes {
+		if *demo {
+			break // only the UI port is exposed when hosted
+		}
 		mux := http.NewServeMux()
 		api := kv.Handler(stores[i], nodes[i], addrOf)
 		mux.Handle("/keys/", api)
 		mux.Handle("/status", api)
 		mux.Handle("/admin/", vs.Handler(i))
-		servers[i] = &http.Server{Addr: fmt.Sprintf(":%d", *basePort+i), Handler: mux}
+		servers = append(servers, &http.Server{Addr: fmt.Sprintf(":%d", *basePort+i), Handler: mux})
 	}
 
 	// The single-port UI server: page, admin, and every node under /n/{id}/.
@@ -86,7 +94,18 @@ func main() {
 		prefix := fmt.Sprintf("/n/%d", i)
 		ui.Handle(prefix+"/", http.StripPrefix(prefix, kv.Handler(stores[i], nodes[i], uiAddrOf)))
 	}
-	servers = append(servers, &http.Server{Addr: fmt.Sprintf(":%d", *uiPort), Handler: ui})
+	uiServer := &http.Server{Addr: fmt.Sprintf(":%d", *uiPort), Handler: ui}
+	if *demo {
+		uiServer.Handler = limitBody(ui, demoMaxValueBytes)
+		uiServer.MaxHeaderBytes = demoMaxHeaderBytes
+		go healFaults(net, *n, demoHealAfter, time.Second, done)
+		go watchLog(nodes, demoMaxLogEntries, time.Second, func() {
+			// Nothing compacts the log yet, so start over rather than grow forever.
+			log.Printf("demo: a log reached %d entries; exiting so the platform restarts a fresh cluster", demoMaxLogEntries)
+			os.Exit(3)
+		}, done)
+	}
+	servers = append(servers, uiServer)
 
 	for _, srv := range servers {
 		go func() {
@@ -98,7 +117,9 @@ func main() {
 	log.Printf("visualizer: http://localhost:%d", *uiPort)
 	for i, node := range nodes {
 		node.Start()
-		log.Printf("node %d listening on %s", i, addrOf(i))
+		if !*demo {
+			log.Printf("node %d listening on %s", i, addrOf(i))
+		}
 	}
 	go logLeaderChanges(nodes)
 
