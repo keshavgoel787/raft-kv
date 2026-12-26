@@ -1,4 +1,4 @@
-.PHONY: test race run lint
+.PHONY: test race run lint gif
 
 test:
 	go test ./...
@@ -12,3 +12,6 @@ run:
 lint:
 	go vet ./...
 	test -z "$$(gofmt -l .)"
+
+gif:
+	scripts/demo/record.sh

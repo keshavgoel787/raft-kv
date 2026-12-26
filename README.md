@@ -4,9 +4,12 @@
 
 A replicated key-value store built on Raft, written from scratch in Go, with a browser visualizer where you can kill nodes and partition the network and watch the cluster recover.
 
-> **Status:** leader election, log replication and the HTTP key-value API done. Next: the browser visualizer.
+> **Status:** leader election, log replication, the HTTP key-value API and the visualizer done. Next: persistence and benchmarks.
 
-<!-- GIF of the visualizer goes here -->
+![The visualizer: the leader N1 is cut off, N2 wins term 2, a write through N0 is redirected to N2 and commits on the majority, then N1 rejoins, steps down and catches up.](docs/demo.gif)
+
+*The leader is cut off, a follower wins the next term, a write commits on the remaining majority, and the old leader rejoins and catches up. Recorded from the real binary by [`scripts/demo/record.sh`](scripts/demo/record.sh).*
+
 <!-- Live demo: link goes here -->
 
 ## Why
@@ -19,6 +22,7 @@ Raft is how etcd, Consul and CockroachDB keep replicas in agreement. This projec
 make test   # run the test suite
 make race   # tests under the race detector, 3 runs
 make run    # start a 3-node cluster; open http://localhost:8000 for the visualizer
+make gif    # re-record docs/demo.gif (needs node, ffmpeg and Chrome)
 ```
 
 ### The visualizer
@@ -72,7 +76,7 @@ Errors are explicit about what happened: `503` means the request did not take ef
 - [x] **1. Leader election**: randomized timeouts, RequestVote, heartbeats. Passes `TestInitialElection`, `TestReElection`, `TestElectionUnderPacketLoss` (20 runs under `-race`).
 - [x] **2. Log replication**: AppendEntries consistency check, conflict repair, commit index (current-term rule, §5.4.2), election no-op (§8), follower catch-up. Every test checks that no two nodes ever apply different commands at the same index.
 - [x] **3. Key-value API**: Get/Put/Delete over HTTP, leader redirects, linearizable reads through the log.
-- [ ] **4. Visualizer**: live node roles, terms, election timers, logs and RPCs; cut-off, packet-loss and latency controls; key-value panel. *(Page done; GIF and hosted demo next.)*
+- [x] **4. Visualizer**: live node roles, terms, election timers, logs and RPCs; cut-off, packet-loss and latency controls; key-value panel. Watching it caught a real bug: a rejoining leader forced a needless election (`TestRejoiningLeaderDoesNotDisrupt`). *(Hosted demo to come.)*
 - [ ] **5. Persistence and benchmarks**: durable state on disk, ops/sec and failover time.
 
 ## Results
