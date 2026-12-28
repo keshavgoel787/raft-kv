@@ -1,4 +1,4 @@
-.PHONY: test race run clean-data lint gif
+.PHONY: test race run clean-data bench lint gif
 
 test:
 	go test ./...
@@ -11,6 +11,9 @@ run:
 
 clean-data:
 	rm -rf .data
+
+bench:
+	go run ./cmd/raftbench
 
 lint:
 	go vet ./...

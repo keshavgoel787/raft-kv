@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -102,5 +103,27 @@ func TestWholeClusterRestartFromDisk(t *testing.T) {
 	c.one("after", n)
 	if count, cmd := c.nCommitted(first); count != n || cmd != "on-disk" {
 		t.Fatalf("index %d after restart: %d nodes applied %q", first, count, cmd)
+	}
+}
+
+// How long one Save takes as the log grows: each Save rewrites the whole
+// log and waits for the disk.
+func BenchmarkFileStorageSave(b *testing.B) {
+	for _, entries := range []int{10, 1_000, 10_000} {
+		b.Run(fmt.Sprintf("entries=%d", entries), func(b *testing.B) {
+			s, err := NewFileStorage(b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			state := PersistentState{Term: 1, VotedFor: 0}
+			for range entries {
+				state.Log = append(state.Log, LogEntry{Term: 1, Command: []byte(`{"id":12345,"op":"put","key":"c1-1234","value":"value"}`)})
+			}
+			for b.Loop() {
+				if err := s.Save(state); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

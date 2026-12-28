@@ -24,6 +24,7 @@ make race   # tests under the race detector, 3 runs
 make run    # start a 3-node cluster; open http://localhost:8000 for the visualizer
             # state is kept in .data/, so Ctrl-C and run again picks up where it left off
 make clean-data
+make bench  # throughput, latency and failover tables (about a minute)
 make gif    # re-record docs/demo.gif (needs node, ffmpeg and Chrome)
 ```
 
@@ -94,7 +95,33 @@ To run the same image locally: `docker build -t raft-kv . && docker run -p 8080:
 
 ## Results
 
-<!-- Benchmarks: throughput, failover latency -->
+`make bench` runs [`cmd/raftbench`](cmd/raftbench/main.go): a 3-node cluster in one process, clients writing distinct keys back to back through the real write path (key-value store, Raft, storage, apply; no HTTP). Apple M2 Pro, macOS.
+
+### Baseline (before tuning)
+
+| storage | clients | writes/s | p50 latency | p99 latency |
+|---|---:|---:|---:|---:|
+| memory | 1 | 19 | 51.2 ms | 70.6 ms |
+| memory | 8 | 147 | 57.5 ms | 69.9 ms |
+| memory | 32 | 581 | 59.1 ms | 70.1 ms |
+| disk | 1 | 18 | 59.4 ms | 70.9 ms |
+| disk | 8 | 111 | 70.0 ms | 115.6 ms |
+| disk | 32 | 99 | 315.7 ms | 502.4 ms |
+
+| storage | new leader p50 | p99 | writes resume p50 | p99 |
+|---|---:|---:|---:|---:|
+| memory | 219.9 ms | 299.5 ms | 230.1 ms | 310.2 ms |
+| disk | 233.9 ms | 502.0 ms | 249.5 ms | 519.8 ms |
+
+*Failover: 20 trials of cutting off the leader; election timeout 150-300 ms, heartbeat 50 ms.*
+
+What the numbers say:
+
+- **Latency is the heartbeat, not the work.** A new entry waits for the next 50 ms heartbeat to be sent, so one client gets about 19 writes/s. More clients share each heartbeat's batch, so throughput grows with them (581 writes/s at 32) while latency stays flat.
+- **On disk, the cost is how often we save, not how much.** One crash-safe save costs about 6 ms whatever the log size (6.2 ms at 10 entries, 10 ms at 10,000; `go test -bench FileStorageSave ./internal/raft`), because macOS's `fsync` flushes the drive's cache and we sync twice. But every write saves on its own while holding the node's lock, so 32 clients waiting on one heartbeat means 32 saves in a row: throughput drops to 99 writes/s and p50 latency rises to 316 ms.
+- **Failover takes about one election timeout.** A follower notices after 150-300 ms without a heartbeat and wins one round of votes; writes resume about 15 ms later.
+
+Next: send entries as soon as they arrive instead of on the next heartbeat, and save once per batch (group commit).
 
 ## License
 
